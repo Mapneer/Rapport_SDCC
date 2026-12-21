@@ -1,5 +1,5 @@
 """Agent Telegram : notes de la semaine -> rapport hebdomadaire Word (modèle SODECOTON)."""
-import copy, datetime as dt, hashlib, io, json, logging, os
+import base64, copy, datetime as dt, hashlib, io, json, logging, os
 from pathlib import Path
 import docx, httpx
 from dotenv import load_dotenv
@@ -99,7 +99,7 @@ async def lire_brouillon(bot, chat_id):
     fichier = await epingle.document.get_file()
     return (await fichier.download_as_bytearray()).decode("utf-8")
 
-async def rediger(notes, ancien):
+async def rediger(notes, ancien, image=None):
     url = ("https://generativelanguage.googleapis.com/v1beta/models/"
            f"{os.getenv('MODELE', 'gemini-3.8-flash')}:generateContent")
     corps = {
@@ -108,11 +108,19 @@ async def rediger(notes, ancien):
             f"Date du jour : {dt.date.today()}\nBrouillon : {ancien}\nMessage : {notes}"}]}],
         "generationConfig": {"responseMimeType": "application/json",
                              "responseJsonSchema": SCHEMA}}
+    if image:
+        donnees, mime = image
+        corps["contents"][0]["parts"].append({"inlineData": {
+            "mimeType": mime, "data": base64.b64encode(donnees).decode()}})
     async with httpx.AsyncClient(timeout=120) as client:
         rep = await client.post(url, json=corps,
                                 headers={"x-goog-api-key": os.environ["GEMINI_API_KEY"]})
     if rep.is_error:
-        raise RuntimeError(f"Gemini {rep.status_code} : {rep.text}")
+        print(rep.text)
+        cause = {400: "demande ou clé invalide", 403: "clé refusée", 404: "modèle introuvable",
+                 429: "limite gratuite atteinte, réessayez plus tard",
+                 503: "service surchargé, réessayez"}.get(rep.status_code, "erreur du service")
+        raise RuntimeError(f"Gemini {rep.status_code} : {cause}")
     parts = rep.json()["candidates"][0]["content"]["parts"]
     return json.loads("".join(p.get("text", "") for p in parts if not p.get("thought")))
 
@@ -127,10 +135,27 @@ async def nouveau(u: Update, c):
         await u.message.reply_text("Brouillon effacé.")
 
 async def message(u: Update, c):
-    if not autorise(u): return
+    m = u.message
+    if not m: return
+    if not autorise(u):
+        await m.reply_text(f"Accès refusé. Votre ID : {u.effective_user.id} (à mettre dans MON_ID sur Render).")
+        return
+    fichier, mime = None, None
+    if m.photo:
+        fichier, mime = m.photo[-1], "image/jpeg"
+    elif m.document and (m.document.mime_type or "") in ("image/jpeg", "image/png", "image/webp", "application/pdf"):
+        fichier, mime = m.document, m.document.mime_type
+    elif not m.text:
+        await m.reply_text("Format non pris en charge. Envoyez du texte, une photo ou un PDF.")
+        return
     await u.message.reply_text("Rédaction en cours…")
     try:
-        data = await rediger(u.message.text, await lire_brouillon(c.bot, u.effective_chat.id))
+        image = None
+        if fichier:
+            f = await fichier.get_file()
+            image = (bytes(await f.download_as_bytearray()), mime)
+        notes = m.text or m.caption or "Lis les notes de l'image jointe. N'invente rien si c'est illisible."
+        data = await rediger(notes, await lire_brouillon(c.bot, u.effective_chat.id), image)
         fichier = generer(data)
         await u.message.reply_document(fichier, filename=fichier.name, caption="Vérifiez avant envoi.")
         brouillon = io.BytesIO(json.dumps(data, ensure_ascii=False).encode("utf-8"))
@@ -138,16 +163,17 @@ async def message(u: Update, c):
             caption="Mémoire du bot : ne pas désépingler.", disable_notification=True)
         await c.bot.unpin_all_chat_messages(u.effective_chat.id)
         await m.pin(disable_notification=True)
-    except Exception:
+    except Exception as e:
         logging.exception("Erreur")
-        await u.message.reply_text("Erreur : rapport non généré. Regardez la console.")
+        detail = str(e) if isinstance(e, RuntimeError) else type(e).__name__
+        await u.message.reply_text(f"Erreur : rapport non généré.\n{detail}\nDétails dans les Logs de Render.")
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.WARNING)
     app = Application.builder().token(os.environ["TELEGRAM_TOKEN"]).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("nouveau", nouveau))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, message))
+    app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & ~filters.COMMAND & ~filters.StatusUpdate.ALL, message))
     url = os.getenv("RENDER_EXTERNAL_URL")
     if url:  # sur Render
         secret = hashlib.sha256(os.environ["TELEGRAM_TOKEN"].encode()).hexdigest()
