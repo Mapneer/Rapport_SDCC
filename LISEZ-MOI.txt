@@ -1,0 +1,16 @@
+MISE EN LIGNE GRATUITE SUR RENDER
+1. Telegram : @BotFather > /newbot > copiez le token.
+2. Clé gratuite : https://aistudio.google.com/apikey (sans activer la facturation).
+3. GitHub : créez un dépôt PRIVÉ et envoyez-y rapport_bot.py, modele.docx, requirements.txt.
+   N'envoyez jamais vos clés sur GitHub.
+4. render.com : New > Web Service > votre dépôt.
+   Build Command : pip install -r requirements.txt
+   Start Command : python rapport_bot.py
+   Instance Type : Free
+   Environment : TELEGRAM_TOKEN, GEMINI_API_KEY, MON_ID (mettez 0 au début)
+5. Une fois "Live", envoyez /start au bot, mettez votre ID dans MON_ID, puis enregistrez (redéploiement).
+
+UTILISATION
+Envoyez vos notes : le bot renvoie le rapport Word à jour.
+Corrections : "mets le jour 5 à 80 %". Nouvelle semaine : /nouveau.
+Après 15 min sans message, le premier envoi prend environ 1 minute.
